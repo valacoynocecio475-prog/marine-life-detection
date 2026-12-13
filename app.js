@@ -70,7 +70,7 @@
   async function fetchPart(part) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const response = await fetch(part.url, {signal: AbortSignal.timeout(22000)});
+        const response = await fetch(part.url, {signal: AbortSignal.timeout(65000)});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = new Uint8Array(await response.arrayBuffer());
         if (data.length !== part.bytes) throw new Error('文件下载不完整');
@@ -97,7 +97,7 @@
         setStatus(`模型加载中… ${Math.floor(downloaded / total * 100)}%`);
       }
     }
-    await Promise.all(Array.from({length: 8}, () => worker()));
+    await Promise.all(Array.from({length: 10}, () => worker()));
     const wasmParts = results.slice(0, payloads.wasm.parts.length);
     const modelParts = results.slice(payloads.wasm.parts.length);
     const wasmStream = new Blob(wasmParts).stream().pipeThrough(new DecompressionStream('gzip'));
