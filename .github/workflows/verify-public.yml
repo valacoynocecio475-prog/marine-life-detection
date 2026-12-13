@@ -1,0 +1,86 @@
+name: Verify public detector
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install Playwright
+        run: |
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+      - name: Test public page without authentication
+        run: |
+          mkdir -p ../文档核验
+          curl -fsSL 'https://valacoynocecio475-prog.github.io/marine-life-detection/samples/fish1.jpg' -o fish1.jpg
+          cat > verify.py <<'PY'
+          from contextlib import contextmanager
+          from functools import partial
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          from pathlib import Path
+          from sys import argv
+          from threading import Thread
+          from time import monotonic
+          from urllib.parse import urlsplit
+          from playwright.sync_api import sync_playwright
+          
+          ROOT = Path(__file__).resolve().parents[1]
+          SITE = ROOT / '公网发布文件'
+          
+          @contextmanager
+          def local_site():
+              with ThreadingHTTPServer(('127.0.0.1', 0), partial(SimpleHTTPRequestHandler, directory=ROOT)) as server:
+                  worker = Thread(target=server.serve_forever, daemon=True)
+                  worker.start()
+                  try:
+                      yield f'http://127.0.0.1:{server.server_port}/%E5%85%AC%E7%BD%91%E5%8F%91%E5%B8%83%E6%96%87%E4%BB%B6/'
+                  finally:
+                      server.shutdown()
+                      worker.join()
+          
+          def verify(url):
+              origin = urlsplit(url).netloc
+              with sync_playwright() as pw:
+                  browser = pw.chromium.launch(headless=True)
+                  for label, options in [('desktop', {}), ('mobile', pw.devices['Pixel 7'])]:
+                      started = monotonic()
+                      page = browser.new_page(**options)
+                      errors = []
+                      failures = []
+                      page.on('pageerror', lambda error: errors.append(str(error)))
+                      page.on('response', lambda response: failures.append((response.status, response.url)) if response.status >= 400 else None)
+                      page.on('requestfailed', lambda req: print(label, req.failure, req.url, flush=True))
+                      response = page.goto(url, wait_until='domcontentloaded', timeout=40000)
+                      assert response and response.status == 200
+                      for _ in range(24):
+                          try:
+                              page.wait_for_function("/模型就绪|启动失败/.test(document.querySelector('#statusText').textContent)", timeout=10000)
+                              break
+                          except Exception:
+                              print(label, round(monotonic()-started,1), page.locator('#statusText').inner_text(), flush=True)
+                      assert '模型就绪' in page.locator('#statusText').inner_text(), (page.locator('#bootErrorMsg').inner_text(), failures, errors)
+                      print(label, 'ready seconds', round(monotonic()-started,1), flush=True)
+                      assert page.locator('#sampleThumbs img').count() == 4
+                      def detect():
+                          page.locator('#detectBtn').click()
+                          page.wait_for_function("!document.querySelector('#detectBtn').disabled && document.querySelector('#loadingOverlay').hidden && /个目标/.test(document.querySelector('#resultMeta').textContent)", timeout=30000)
+                          return page.locator('#resultList .name').all_text_contents()
+                      for i in range(4 if label == 'desktop' else 1):
+                          page.locator('#sampleThumbs img').nth(i).click()
+                          result = detect()
+                          assert result, (label, i)
+                          print(label, 'sample', i + 1, result, flush=True)
+                      page.locator('#fileInput').set_input_files(Path('fish1.jpg'))
+                      assert detect() == ['黄嘴蝴蝶鱼']
+                      assert not errors and not failures, (errors, failures)
+                      assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+                      page.screenshot(path=ROOT / '文档核验' / f'{"public" if url.startswith("https:") else "local"}-{label}.png', full_page=True)
+                      print(label, 'PASS', page.url, flush=True)
+                      page.close()
+                  browser.close()
+          
+          verify('https://valacoynocecio475-prog.github.io/marine-life-detection/')
+          PY
+          python3 -u verify.py
