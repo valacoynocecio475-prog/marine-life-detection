@@ -1,6 +1,6 @@
 /* 海洋生物智能检测 - 前端推理逻辑 */
 (() => {
-  const MODEL_PATH = './model/ocean_yolo.onnx';
+
   const IMG_SIZE = 416;
   const IOU_THRESH = 0.45;
   // 推理后端全部走本地文件，不访问任何 CDN
@@ -66,6 +66,47 @@
     setStatus('启动失败', 'error');
   }
 
+  const payloads = {"wasm":{"parts":[{"url":"assets/wasm-34e8c5f019-00.bin","bytes":393216},{"url":"assets/wasm-34e8c5f019-01.bin","bytes":393216},{"url":"assets/wasm-34e8c5f019-02.bin","bytes":393216},{"url":"assets/wasm-34e8c5f019-03.bin","bytes":393216},{"url":"assets/wasm-34e8c5f019-04.bin","bytes":393216},{"url":"assets/wasm-34e8c5f019-05.bin","bytes":393216},{"url":"assets/wasm-34e8c5f019-06.bin","bytes":393216},{"url":"assets/wasm-34e8c5f019-07.bin","bytes":162819}],"gzip":true,"bytes":2915331},"model":{"parts":[{"url":"assets/model-22e9566bf3-00.bin","bytes":393216},{"url":"assets/model-22e9566bf3-01.bin","bytes":393216},{"url":"assets/model-22e9566bf3-02.bin","bytes":393216},{"url":"assets/model-22e9566bf3-03.bin","bytes":393216},{"url":"assets/model-22e9566bf3-04.bin","bytes":393216},{"url":"assets/model-22e9566bf3-05.bin","bytes":393216},{"url":"assets/model-22e9566bf3-06.bin","bytes":393216},{"url":"assets/model-22e9566bf3-07.bin","bytes":393216},{"url":"assets/model-22e9566bf3-08.bin","bytes":393216},{"url":"assets/model-22e9566bf3-09.bin","bytes":393216},{"url":"assets/model-22e9566bf3-10.bin","bytes":393216},{"url":"assets/model-22e9566bf3-11.bin","bytes":393216},{"url":"assets/model-22e9566bf3-12.bin","bytes":393216},{"url":"assets/model-22e9566bf3-13.bin","bytes":393216},{"url":"assets/model-22e9566bf3-14.bin","bytes":393216},{"url":"assets/model-22e9566bf3-15.bin","bytes":393216},{"url":"assets/model-22e9566bf3-16.bin","bytes":393216},{"url":"assets/model-22e9566bf3-17.bin","bytes":393216},{"url":"assets/model-22e9566bf3-18.bin","bytes":393216},{"url":"assets/model-22e9566bf3-19.bin","bytes":393216},{"url":"assets/model-22e9566bf3-20.bin","bytes":393216},{"url":"assets/model-22e9566bf3-21.bin","bytes":393216},{"url":"assets/model-22e9566bf3-22.bin","bytes":393216},{"url":"assets/model-22e9566bf3-23.bin","bytes":393216},{"url":"assets/model-22e9566bf3-24.bin","bytes":393216},{"url":"assets/model-22e9566bf3-25.bin","bytes":393216},{"url":"assets/model-22e9566bf3-26.bin","bytes":360726}],"gzip":false,"bytes":10584342}};
+  async function fetchPart(part) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await fetch(part.url, {signal: AbortSignal.timeout(22000)});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = new Uint8Array(await response.arrayBuffer());
+        if (data.length !== part.bytes) throw new Error('文件下载不完整');
+        return data;
+      } catch (error) {
+        if (attempt === 2) throw error;
+      }
+    }
+  }
+
+  async function downloadRuntime() {
+    const group = Object.values(payloads);
+    const entries = group.flatMap(asset => asset.parts);
+    const total = group.reduce((sum, asset) => sum + asset.bytes, 0);
+    let downloaded = 0;
+    let next = 0;
+    const results = [];
+    async function worker() {
+      while (next < entries.length) {
+        const i = next++;
+        const bytes = await fetchPart(entries[i]);
+        results[i] = bytes;
+        downloaded += bytes.length;
+        setStatus(`模型加载中… ${Math.floor(downloaded / total * 100)}%`);
+      }
+    }
+    await Promise.all(Array.from({length: 8}, () => worker()));
+    const wasmParts = results.slice(0, payloads.wasm.parts.length);
+    const modelParts = results.slice(payloads.wasm.parts.length);
+    const wasmStream = new Blob(wasmParts).stream().pipeThrough(new DecompressionStream('gzip'));
+    return {
+      wasm: new Uint8Array(await new Response(wasmStream).arrayBuffer()),
+      model: new Uint8Array(await new Blob(modelParts).arrayBuffer())
+    };
+  }
+
   // ---------- 模型加载 ----------
   async function loadModel() {
     try {
@@ -76,7 +117,9 @@
       ort.env.wasm.wasmPaths = LIB_DIR;
       ort.env.wasm.numThreads = 1;      // 单线程，避免 SharedArrayBuffer 限制
       ort.env.wasm.proxy = false;       // 不开 worker 代理，减少出错环节
-      session = await ort.InferenceSession.create(MODEL_PATH, {
+      const runtime = await downloadRuntime();
+      ort.env.wasm.wasmBinary = runtime.wasm;
+      session = await ort.InferenceSession.create(runtime.model, {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all'
       });
@@ -105,7 +148,7 @@
       console.error(e);
       resultMeta.textContent = '模型加载失败';
       showBootError('模型加载失败：' + (e && e.message ? e.message : e) +
-        '。请确认 model/ocean_yolo.onnx 可访问，然后点击下方按钮重试。');
+        '。请检查网络连接，然后点击下方按钮重试。');
     }
   }
 
